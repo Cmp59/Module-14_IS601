@@ -3,7 +3,7 @@
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.templating import Jinja2Templates
-from fastapi.security import HTTPBearer, HTTPAuthCredentials
+from fastapi.security import HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 from fastapi.exceptions import RequestValidationError
 from app.operations import add, subtract, multiply, divide
@@ -27,7 +27,7 @@ app = FastAPI()
 # JWT Authentication
 security = HTTPBearer()
 
-def get_current_user(credentials: HTTPAuthCredentials = Depends(security), db: Session = Depends(get_db)) -> User:
+def get_current_user(credentials = Depends(security), db: Session = Depends(get_db)) -> User:
     """
     Dependency to verify JWT token and return the current user.
     """
