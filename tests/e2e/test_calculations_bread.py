@@ -549,7 +549,7 @@ class TestCalculationsPositive:
             headers={"Authorization": f"Bearer {token}"}
         )
         
-        assert delete_response.status_code == 200
+        assert delete_response.status_code == 204
         
         # Verify it's gone
         get_response = requests.get(
