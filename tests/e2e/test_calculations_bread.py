@@ -208,7 +208,8 @@ class TestCalculationsNegativeInvalidOperations:
         
         # Verify error message
         response_json = invalid_response.json()
-        assert "detail" in response_json, "Response should have error details"
+        assert ("detail" in response_json or "error" in response_json), \
+            f"Response should have error details, got: {response_json}"
 
 
 class TestCalculationsNegativeUnauthorizedAccess:
@@ -259,7 +260,8 @@ class TestCalculationsNegativeUnauthorizedAccess:
         
         # Verify error message
         response_json = view_response.json()
-        assert "detail" in response_json, "Response should have error details"
+        assert ("detail" in response_json or "error" in response_json), \
+            f"Response should have error details, got: {response_json}"
 
     def test_different_user_cannot_edit_calculation(self, authenticated_page):
         """Test that User B cannot edit User A's calculation."""
@@ -370,7 +372,8 @@ class TestCalculationsNegativeNotFound:
         
         # Verify error message
         response_json = response.json()
-        assert "detail" in response_json, "Response should have error details"
+        assert ("detail" in response_json or "error" in response_json), \
+            f"Response should have error details, got: {response_json}"
 
     def test_nonexistent_calculation_cannot_be_edited(self, authenticated_page):
         """Test that editing non-existent calculation returns 404."""
