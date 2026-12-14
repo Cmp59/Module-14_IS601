@@ -301,15 +301,15 @@
                 const data = await response.json();
 
                 if (response.ok) {
-                    localStorage.setItem('token', data.access_token);
+                    localStorage.setItem('access_token', data.access_token);
                     localStorage.setItem('user_id', data.user_id);
-                    localStorage.setItem('email', data.email);
+                    localStorage.setItem('user_email', data.email);
 
                     successMessage.classList.add('show');
                     form.style.display = 'none';
 
                     setTimeout(() => {
-                        window.location.href = '/';
+                        window.location.href = '/calculations-dashboard';
                     }, 1500);
                 } else {
                     // Handle different error response formats

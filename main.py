@@ -3,6 +3,7 @@
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.templating import Jinja2Templates
+from fastapi.security import HTTPBearer, HTTPAuthCredentials
 from pydantic import BaseModel, Field, field_validator
 from fastapi.exceptions import RequestValidationError
 from app.operations import add, subtract, multiply, divide
@@ -10,7 +11,7 @@ from app.database import get_db, get_engine
 from app.models import Base, User, Calculation
 from app.factory import CalculationFactory
 from app.schemas import UserCreate, UserRead, CalculationCreate, CalculationRead, UserRegister, UserLogin, Token
-from app.security import hash_password, verify_password, create_access_token
+from app.security import hash_password, verify_password, create_access_token, decode_token
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -22,6 +23,34 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
+
+# JWT Authentication
+security = HTTPBearer()
+
+def get_current_user(credentials: HTTPAuthCredentials = Depends(security), db: Session = Depends(get_db)) -> User:
+    """
+    Dependency to verify JWT token and return the current user.
+    """
+    token = credentials.credentials
+    payload = decode_token(token)
+    
+    if payload is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    
+    user_id = payload.get("sub")
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    
+    try:
+        user_id = int(user_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid token")
+    
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found")
+    
+    return user
 
 # Initialize database tables on startup
 @app.on_event("startup")
@@ -94,6 +123,13 @@ async def login_page(request: Request):
     Serve the login page.
     """
     return templates.TemplateResponse(request, "login.html")
+
+@app.get("/calculations-dashboard")
+async def calculations_dashboard(request: Request):
+    """
+    Serve the calculations dashboard page for BREAD operations.
+    """
+    return templates.TemplateResponse(request, "calculations.html")
 
 @app.get("/health")
 def health_check():
@@ -248,87 +284,123 @@ async def divide_route(operation: OperationRequest):
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
 @app.get("/calculations", response_model=list[CalculationRead], status_code=200)
-def get_calculations(user_id: int | None = None, db: Session = Depends(get_db)):
+def get_calculations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
-    Browse all calculations. Optional: Filter by user_id
+    Browse (Read) all calculations for the current logged-in user.
+    Returns all calculations belonging to the authenticated user.
     """
-    query = db.query(Calculation)
-    
-    if user_id is not None:
-        query = query.filter(Calculation.user_id == user_id)
-    
-    return query.all()
+    calculations = db.query(Calculation).filter(Calculation.user_id == current_user.id).all()
+    return calculations
 
-@app.get("/calculations/{id}", response_model=CalculationRead, status_code=200, responses={404: {"model": ErrorResponse}})
-def get_calculation(id: int, db: Session = Depends(get_db)):
+@app.get("/calculations/{id}", response_model=CalculationRead, status_code=200, responses={404: {"model": ErrorResponse}, 403: {"model": ErrorResponse}})
+def get_calculation(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
-    Get a specific calculation by ID
+    Read a specific calculation by ID.
+    Only the owner of the calculation can view it.
     """
     calc = db.query(Calculation).filter(Calculation.id == id).first()
     
     if not calc:
         raise HTTPException(status_code=404, detail="Calculation not found")
+    
+    # Authorization check - ensure user owns the calculation
+    if calc.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You do not have permission to view this calculation")
     
     return calc
 
 @app.post("/calculations", response_model=CalculationRead, status_code=201, responses={400: {"model": ErrorResponse}})
-def create_calculation(calc_data: CalculationCreate, db: Session = Depends(get_db)):
+def create_calculation(calc_data: CalculationCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
-    Create a new calculation
+    Add (Create) a new calculation.
+    The calculation is automatically assigned to the current user.
     """
-    result = CalculationFactory.execute(calc_data.type, calc_data.a, calc_data.b)
-    
-    calculation = Calculation(
-        a=calc_data.a,
-        b=calc_data.b,
-        type=calc_data.type,
-        result=result,
-        user_id=calc_data.user_id
-    )
-    
-    db.add(calculation)
-    db.commit()
-    db.refresh(calculation)
-    
-    return calculation
+    try:
+        result = CalculationFactory.execute(calc_data.type, calc_data.a, calc_data.b)
+        
+        calculation = Calculation(
+            a=calc_data.a,
+            b=calc_data.b,
+            type=calc_data.type,
+            result=result,
+            user_id=current_user.id
+        )
+        
+        db.add(calculation)
+        db.commit()
+        db.refresh(calculation)
+        
+        logger.info(f"Calculation created: id={calculation.id}, user_id={current_user.id}, type={calc_data.type}")
+        return calculation
+    except ValueError as e:
+        logger.error(f"Validation error creating calculation: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error creating calculation: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
 
-@app.put("/calculations/{id}", response_model=CalculationRead, status_code=200, responses={404: {"model": ErrorResponse}})
-def update_calculation(id: int, calc_data: CalculationCreate, db: Session = Depends(get_db)):
+@app.put("/calculations/{id}", response_model=CalculationRead, status_code=200, responses={404: {"model": ErrorResponse}, 403: {"model": ErrorResponse}})
+def update_calculation(id: int, calc_data: CalculationCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
-    Update a calculation
+    Edit (Update) a calculation.
+    Only the owner can update their calculations.
     """
     calc = db.query(Calculation).filter(Calculation.id == id).first()
     
     if not calc:
         raise HTTPException(status_code=404, detail="Calculation not found")
     
-    result = CalculationFactory.execute(calc_data.type, calc_data.a, calc_data.b)
+    # Authorization check - ensure user owns the calculation
+    if calc.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You do not have permission to update this calculation")
     
-    calc.a = calc_data.a
-    calc.b = calc_data.b
-    calc.type = calc_data.type
-    calc.result = result
-    calc.user_id = calc_data.user_id
-    
-    db.commit()
-    db.refresh(calc)
-    
-    return calc
+    try:
+        result = CalculationFactory.execute(calc_data.type, calc_data.a, calc_data.b)
+        
+        calc.a = calc_data.a
+        calc.b = calc_data.b
+        calc.type = calc_data.type
+        calc.result = result
+        
+        db.commit()
+        db.refresh(calc)
+        
+        logger.info(f"Calculation updated: id={id}, user_id={current_user.id}")
+        return calc
+    except ValueError as e:
+        db.rollback()
+        logger.error(f"Validation error updating calculation: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error updating calculation: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
 
-@app.delete("/calculations/{id}", status_code=204, responses={404: {"model": ErrorResponse}})
-def delete_calculation(id: int, db: Session = Depends(get_db)):
+@app.delete("/calculations/{id}", status_code=204, responses={404: {"model": ErrorResponse}, 403: {"model": ErrorResponse}})
+def delete_calculation(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
-    Delete a calculation
+    Delete a calculation.
+    Only the owner can delete their calculations.
     """
     calc = db.query(Calculation).filter(Calculation.id == id).first()
     
     if not calc:
         raise HTTPException(status_code=404, detail="Calculation not found")
     
-    db.delete(calc)
-    db.commit()
+    # Authorization check - ensure user owns the calculation
+    if calc.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You do not have permission to delete this calculation")
     
-    return None
+    try:
+        db.delete(calc)
+        db.commit()
+        logger.info(f"Calculation deleted: id={id}, user_id={current_user.id}")
+        return None
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error deleting calculation: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)
